@@ -12,6 +12,7 @@
 | `SpectreLogEntry.cs` | `SpectreLogEntry` / `SpectreMessageFormatter` | 调用线程上的结构化参数快照；消息模板解析与专用格式切分 |
 | `FileLogWriter.cs` | `FileLogWriter` | 长连接 `FileStream` + 批量写 + 按体积滚动 + 断连重连 + IO 退避重试 |
 | `JsonLogFormatter.cs` | `JsonLogFormatter` | JSON Lines 落盘：每条日志一行 JSON，含结构化属性与异常 |
+| `SpectreFileConsole.cs` | `SpectreFileConsole` | 文件版 `IAnsiConsole`：所有 Spectre 渲染对象与插值直接写入文件 |
 | `SpectreObjectPrinter.cs` | `SpectreObjectPrinter` | 任意对象 → 表格 / 树 / JSON / 十六进制；循环引用与深度保护 |
 | `SpectreLogFormats.cs` | 内置格式注册 | `{Value:table}`、`{Value:panel}`、`{Value:json}` 等指令的默认实现 |
 | `SpectreLoggingExtensions.cs` | `SpectreLoggingExtensions` / `SpectreOutputExtensions` | 注册扩展 + `Write` / `WriteLine` / `Tree` / `Panel` / `Progress` 等控制台输出方法 |
@@ -170,6 +171,39 @@ builder.Logging.AddSpectreConsoleAndFile("logs/app-{Date}.log", options =>
 生命周期由 DI 容器托管：容器释放时调用 `DisposeAsync` 排空队列并关闭文件句柄。
 **注意**：不要用 `builder.AddProvider(new SpectreConsoleLoggerProvider(...))` 传入外部实例——
 `LoggerFactory` 不负责释放外部实例，日志文件句柄会一直占用到进程结束。
+
+## 文件版 AnsiConsole
+
+`SpectreFileConsole` 实现 `IAnsiConsole`，因此 Spectre.Console 的所有输出格式
+（`Table` / `Panel` / `Tree` / `Rule` / `Text` / `Markup` / `BarChart` …）都能原样写入文件：
+
+```csharp
+using var console = SpectreFileConsole.Create("logs/ui-{Date}.log", options =>
+{
+    options.Width = 0;         // 0 = 不折行，表格完整展开
+    options.Append = true;
+    options.AutoFlush = true;
+});
+
+console.Write(new Table()
+    .AddColumn("Name").AddColumn("Age")
+    .AddRow("Alice", "30"));
+console.Write(new Panel("处理完成"));
+console.Write(new Rule("分隔线"));
+
+// 纯文本插值（方括号原样保留，不解析 Markup）
+console.WriteInterpolated($"处理 {count} 条记录");
+console.WriteLineInterpolated($"耗时 {elapsed.TotalMilliseconds:F0} ms");
+
+// 带样式插值（Spectre 自带；插值值中的方括号会自动转义）
+console.MarkupLineInterpolated($"[green]完成 {name}[/]");
+```
+
+- 输出为**无 ANSI 转义**的纯文本，但保留表格边框等结构，普通编辑器可直接阅读。
+- `Width = 0` 表示不折行；默认 120。
+- 写入内部加锁串行化，可从多个线程调用。
+- 与日志 Provider 的文件输出相互独立；**不要配置成同一个文件路径**，否则两个写入方会互相覆盖。
+- 支持 `{Date}` 占位符、环境变量与相对路径（基于应用目录），默认无 BOM 的 UTF-8。
 
 ## 自定义指令（消息模板专用格式）
 

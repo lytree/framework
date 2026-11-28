@@ -259,19 +259,7 @@ public sealed class SpectreLogOptions
     /// 相对路径基于 <see cref="AppContext.BaseDirectory"/> 而非当前工作目录，
     /// 避免进程工作目录漂移后日志写到别处。
     /// </summary>
-    public string ResolveFilePath(DateTime now)
-    {
-        var path = Environment.ExpandEnvironmentVariables(FilePath!);
-        if (path.Contains("{Date}", StringComparison.OrdinalIgnoreCase))
-        {
-            path = path.Replace("{Date}", now.ToString("yyyy-MM-dd"), StringComparison.OrdinalIgnoreCase);
-        }
-        if (!Path.IsPathRooted(path))
-        {
-            path = Path.Combine(AppContext.BaseDirectory, path);
-        }
-        return path;
-    }
+    public string ResolveFilePath(DateTime now) => SpectreLogPath.Resolve(FilePath!, now);
 
     internal static FrozenDictionary<LogLevel, string> CreateDefaultLogLevelColors()
         => new Dictionary<LogLevel, string>
@@ -296,6 +284,25 @@ public sealed class SpectreLogOptions
     /// 文件内容的 Timestamp 与 <c>{Date}</c> 占位符都走这里，保证两者时区一致。
     /// </summary>
     internal DateTimeOffset Now() => UseLocalTime ? Clock.GetLocalNow() : Clock.GetUtcNow();
+}
+
+/// <summary>日志文件路径解析：展开环境变量与 <c>{Date}</c> 占位符，并把相对路径锚定到应用目录。</summary>
+internal static class SpectreLogPath
+{
+    /// <summary>解析 <paramref name="path"/>；相对路径基于 <see cref="AppContext.BaseDirectory"/>。</summary>
+    public static string Resolve(string path, DateTime now)
+    {
+        var resolved = Environment.ExpandEnvironmentVariables(path);
+        if (resolved.Contains("{Date}", StringComparison.OrdinalIgnoreCase))
+        {
+            resolved = resolved.Replace("{Date}", now.ToString("yyyy-MM-dd"), StringComparison.OrdinalIgnoreCase);
+        }
+        if (!Path.IsPathRooted(resolved))
+        {
+            resolved = Path.Combine(AppContext.BaseDirectory, resolved);
+        }
+        return resolved;
+    }
 }
 
 /// <summary>日志文件的输出格式。</summary>
