@@ -140,6 +140,21 @@ public class JsonFileOutputTests(TempDirectory temp)
             .IsEqualTo("throwing");
     }
 
+    [Test]
+    public async Task MaxMessageLength_TruncatesPropertyStrings()
+    {
+        var content = await WriteJsonAsync(temp,
+            logger => logger.LogInformation("payload {Data}", new string('x', 1000)),
+            options => options.MaxMessageLength = 64);
+
+        // JSON 模式下属性按名称原样序列化，超长字符串同样要受限，避免整段报文落盘。
+        using var document = JsonDocument.Parse(content.Trim());
+        var data = document.RootElement.GetProperty("Properties").GetProperty("Data").GetString()!;
+        await Assert.That(data).StartsWith(new string('x', 64));
+        await Assert.That(data).Contains("…<截断");
+        await Assert.That(data.Length).IsLessThan(200);
+    }
+
     sealed class ThrowingValue
     {
         public string Boom => throw new InvalidOperationException("getter failed");

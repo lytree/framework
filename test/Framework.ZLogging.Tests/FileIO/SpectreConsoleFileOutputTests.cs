@@ -403,4 +403,81 @@ public class SpectreConsoleFileOutputTests(TempDirectory temp)
         await Assert.That(content).Contains("arr[0]");
         await Assert.That(content).Contains("[red]");
     }
+
+    [Test]
+    public async Task UseLocalTime_FormatsTimestampAndDateTokenInLocalZone()
+    {
+        var directory = Path.Combine(temp.Path, "tz-local");
+        var zone = TimeZoneInfo.CreateCustomTimeZone("test-plus-8", TimeSpan.FromHours(8), "UTC+8", "UTC+8");
+        var options = new SpectreLogOptions
+        {
+            FilePath = Path.Combine(directory, "app-{Date}.log"),
+            ConsoleOutput = false,
+            TimeProvider = new MutableTimeProvider(zone)
+        };
+
+        await using (var provider = new SpectreConsoleLoggerProvider(options))
+        {
+            provider.CreateLogger("Tz").LogInformation("local time");
+        }
+
+        // 模拟时刻 23:59 UTC 在 +08 时区是次日 07:59：文件名与内容都必须是本地日期时间。
+        var localFile = Path.Combine(directory, "app-2026-03-02.log");
+        await Assert.That(File.Exists(localFile)).IsTrue();
+        var content = await File.ReadAllTextAsync(localFile);
+        await Assert.That(content).Contains("2026-03-02 07:59:00");
+    }
+
+    [Test]
+    public async Task UseUtcTime_KeepsTimestampAndDateTokenInUtc()
+    {
+        var directory = Path.Combine(temp.Path, "tz-utc");
+        var zone = TimeZoneInfo.CreateCustomTimeZone("test-plus-8", TimeSpan.FromHours(8), "UTC+8", "UTC+8");
+        var options = new SpectreLogOptions
+        {
+            FilePath = Path.Combine(directory, "app-{Date}.log"),
+            ConsoleOutput = false,
+            UseLocalTime = false,
+            TimeProvider = new MutableTimeProvider(zone)
+        };
+
+        await using (var provider = new SpectreConsoleLoggerProvider(options))
+        {
+            provider.CreateLogger("Tz").LogInformation("utc time");
+        }
+
+        // 关闭本地转换后，文件名与内容应保持一致地使用 UTC 日期。
+        var utcFile = Path.Combine(directory, "app-2026-03-01.log");
+        await Assert.That(File.Exists(utcFile)).IsTrue();
+        var content = await File.ReadAllTextAsync(utcFile);
+        await Assert.That(content).Contains("2026-03-01 23:59:00");
+    }
+
+    [Test]
+    public async Task MaxMessageLength_TruncatesLongStringArguments()
+    {
+        var filePath = temp.NewFile(".log");
+        var payload = new string('x', 1000);
+        var content = await LogTestHelper.CaptureAsync(filePath,
+            logger => logger.LogInformation("payload {Data}", payload),
+            options => options.MaxMessageLength = 50);
+
+        await Assert.That(content).Contains("payload");
+        await Assert.That(content).Contains("…<截断");
+        // 上限内的部分保留，超出的 950 个字符不得进入文件。
+        await Assert.That(content).Contains(new string('x', 50));
+        await Assert.That(content.Contains(new string('x', 200))).IsFalse();
+    }
+
+    [Test]
+    public async Task MaxMessageLength_ZeroKeepsFullMessage()
+    {
+        var filePath = temp.NewFile(".log");
+        var payload = new string('y', 1000);
+        var content = await LogTestHelper.CaptureAsync(filePath,
+            logger => logger.LogInformation("payload {Data}", payload));
+
+        await Assert.That(content).DoesNotContain("…<截断");
+        await Assert.That(content).Contains(new string('y', 1000));
+    }
 }

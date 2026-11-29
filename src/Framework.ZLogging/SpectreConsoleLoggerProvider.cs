@@ -77,6 +77,12 @@ sealed class SpectreLogProcessor : IAsyncDisposable
     /// <summary>当前正在写入的日志文件路径；未启用文件输出时为 <c>null</c>。</summary>
     public string? CurrentFileName => fileWriter?.CurrentFileName;
 
+    /// <summary>本处理器是否持有控制台输出目标。</summary>
+    public bool ConsoleEnabled => console is not null;
+
+    /// <summary>本处理器是否持有文件输出目标。</summary>
+    public bool FileEnabled => fileWriter is not null;
+
     /// <summary>供 <see cref="SpectreLogger"/> 投递。队列满时按配置策略丢弃或等待。</summary>
     public bool Post(SpectreLogEntry entry)
     {
@@ -122,9 +128,18 @@ sealed class SpectreLogProcessor : IAsyncDisposable
 
                 try
                 {
+                    // 预先算出本批「最后一个会写文件的条目」：批末刷盘必须落在真正写盘的那条上，
+                    // 否则尾部条目被文件级别过滤掉时，这一批就永远等不到 flush。
+                    var lastFileIndex = -1;
+                    if (fileWriter is not null)
+                    {
+                        for (var i = 0; i < count; i++)
+                            if (batch[i].LogLevel >= options.FileMinimumLevel) lastFileIndex = i;
+                    }
+
                     for (var i = 0; i < count; i++)
                     {
-                        await DispatchAsync(batch[i], i == count - 1).ConfigureAwait(false);
+                        await DispatchAsync(batch[i], i == lastFileIndex).ConfigureAwait(false);
                     }
                 }
                 catch (Exception exception)
@@ -164,9 +179,10 @@ sealed class SpectreLogProcessor : IAsyncDisposable
     }
 
     /// <summary>把一条日志同时送往控制台与文件。任一端失败都不影响另一端。</summary>
-    async ValueTask DispatchAsync(SpectreLogEntry entry, bool isLastOfBatch)
+    async ValueTask DispatchAsync(SpectreLogEntry entry, bool flushFile)
     {
-        if (console is not null)
+        // 两条链路各自按配置的最低级别过滤：终端可以只看 Info，而文件仍保留 Debug。
+        if (console is not null && entry.LogLevel >= options.ConsoleMinimumLevel)
         {
             // 控制台渲染单独兜异常：终端被重定向 / 关闭、宽度取不到等都可能抛，
             // 不能让它把同一批里后续的文件写入一起带走（否则「双输出」对文件是空的）。
@@ -180,10 +196,10 @@ sealed class SpectreLogProcessor : IAsyncDisposable
             }
         }
 
-        if (fileWriter is not null)
+        if (fileWriter is not null && entry.LogLevel >= options.FileMinimumLevel)
         {
             // 写盘不用 cts.Token：释放阶段必须保证队列里的日志真正落盘。
-            await fileWriter.WriteAsync(fileWriter.Format(entry), isLastOfBatch, CancellationToken.None)
+            await fileWriter.WriteAsync(fileWriter.Format(entry), flushFile, CancellationToken.None)
                 .ConfigureAwait(false);
         }
     }
@@ -367,7 +383,6 @@ sealed class SpectreLogger : ILogger
     readonly string category;
     readonly SpectreLogProcessor processor;
     readonly SpectreLogOptions options;
-    readonly TimeProvider clock;
     readonly Func<IExternalScopeProvider?> scopeAccessor;
 
     public SpectreLogger(string category, SpectreLogProcessor processor, SpectreLogOptions options,
@@ -377,18 +392,39 @@ sealed class SpectreLogger : ILogger
         this.processor = processor;
         this.options = options;
         this.scopeAccessor = scopeAccessor;
-        clock = options.Clock;
     }
 
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull
         => scopeAccessor()?.Push(state);
 
-    public bool IsEnabled(LogLevel logLevel) => logLevel != LogLevel.None;
+    /// <summary>
+    /// 任一端能接收该级别即为启用：LoggerFactory 用它做统一前置判断，
+    /// 具体丢弃交给 <see cref="SpectreLogProcessor.DispatchAsync"/> 按链路分别处理。
+    /// 没有任何输出目标时保持旧行为（不额外拦截），避免静默改变既有调用语义。
+    /// </summary>
+    public bool IsEnabled(LogLevel logLevel)
+    {
+        if (logLevel == LogLevel.None) return false;
+
+        var hasSink = false;
+        if (processor.ConsoleEnabled)
+        {
+            hasSink = true;
+            if (logLevel >= options.ConsoleMinimumLevel) return true;
+        }
+        if (processor.FileEnabled)
+        {
+            hasSink = true;
+            if (logLevel >= options.FileMinimumLevel) return true;
+        }
+
+        return !hasSink;
+    }
 
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
         Func<TState, Exception?, string> formatter)
     {
-        if (logLevel == LogLevel.None) return;
+        if (!IsEnabled(logLevel)) return;
 
         try
         {
@@ -398,7 +434,7 @@ sealed class SpectreLogger : ILogger
 
             var entry = SpectreLogEntry.Capture(
                 logLevel, eventId, state, exception, formatter,
-                clock.GetUtcNow(), category, scopes);
+                options.Now(), category, scopes, options.MaxMessageLength);
 
             processor.Post(entry);
         }
@@ -441,7 +477,7 @@ public sealed class SpectreConsoleLoggerProvider : ILoggerProvider, ISupportExte
         // 每次启动重新解析路径：{Date} 占位符应指向当天，且避免复用上一次运行的滚动序号。
         var path = string.IsNullOrWhiteSpace(options.FilePath)
             ? null
-            : options.ResolveFilePath(options.Clock.GetLocalNow().DateTime);
+            : options.ResolveFilePath(options.Now().DateTime);
 
         this.options = options;
         processor = new SpectreLogProcessor(options, path);

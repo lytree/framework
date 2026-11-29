@@ -79,8 +79,8 @@ sealed class FileLogWriter : IAsyncDisposable
     /// <summary>当前正在写入的文件路径；滚动或重连后会变化。</summary>
     public string CurrentFileName => currentPath;
 
-    /// <summary>取本地日期；统一走 <see cref="SpectreLogOptions.Clock"/>，便于测试注入。</summary>
-    DateTime Today() => options.Clock.GetLocalNow().DateTime.Date;
+    /// <summary>取 <see cref="SpectreLogOptions.UseLocalTime"/> 对应的日期；统一走 Clock，便于测试注入。</summary>
+    DateTime Today() => options.Now().DateTime.Date;
 
     /// <summary>
     /// <c>{Date}</c> 占位符跨天换文件。

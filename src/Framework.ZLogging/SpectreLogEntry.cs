@@ -48,7 +48,8 @@ sealed class SpectreLogEntry
         Func<TState, Exception?, string> formatter,
         DateTimeOffset timestamp,
         string category,
-        string? scopes)
+        string? scopes,
+        int maxMessageLength)
     {
         string? template = null;
         object?[] arguments;
@@ -58,13 +59,13 @@ sealed class SpectreLogEntry
         {
             // 快路径：Microsoft 的结构化日志状态都实现了 IReadOnlyList<KVP>。
             case IReadOnlyList<KeyValuePair<string, object?>> readOnly:
-                template = Extract(readOnly, out arguments!, out properties);
+                template = Extract(readOnly, maxMessageLength, out arguments!, out properties);
                 break;
 
             case IEnumerable<KeyValuePair<string, object?>> enumerable:
                 var buffer = enumerable as IReadOnlyList<KeyValuePair<string, object?>>
                              ?? enumerable.ToArray();
-                template = Extract(buffer, out arguments!, out properties);
+                template = Extract(buffer, maxMessageLength, out arguments!, out properties);
                 break;
 
             default:
@@ -74,9 +75,9 @@ sealed class SpectreLogEntry
                     LogLevel = logLevel,
                     Category = category,
                     EventId = eventId,
-                    FormattedMessage = formatter(state, exception),
+                    FormattedMessage = Truncate(formatter(state, exception), maxMessageLength),
                     Exception = exception,
-                    Scopes = scopes
+                    Scopes = Truncate(scopes, maxMessageLength)
                 };
         }
 
@@ -90,14 +91,34 @@ sealed class SpectreLogEntry
             MessageTemplate = template,
             Arguments = arguments,
             Properties = properties,
-            FormattedMessage = template is null ? formatter(state, exception) : null,
+            FormattedMessage = template is null ? Truncate(formatter(state, exception), maxMessageLength) : null,
             Exception = exception,
-            Scopes = scopes
+            Scopes = Truncate(scopes, maxMessageLength)
         };
     }
 
+    /// <summary>
+    /// 按最大字符数截断文本并追加说明；<paramref name="maxLength"/> 为 <c>0</c> 时原样返回。
+    /// 截断发生在捕获线程，超长报文不会进入队列，从而同时保护内存与磁盘。
+    /// </summary>
+    internal static string? Truncate(string? value, int maxLength)
+    {
+        if (value is null || maxLength <= 0 || value.Length <= maxLength) return value;
+
+        // 避免把代理对（emoji 等）从中间切开。
+        var length = maxLength;
+        if (char.IsHighSurrogate(value[length - 1])) length--;
+
+        var builder = new StringBuilder(length + 32);
+        builder.Append(value, 0, length);
+        builder.Append("…<截断 ")
+            .Append((value.Length - maxLength).ToString(CultureInfo.InvariantCulture))
+            .Append(" 字符>");
+        return builder.ToString();
+    }
+
     /// <summary>拆出 <c>{OriginalFormat}</c> 模板，其余键值按顺序成为实参与结构化属性。</summary>
-    static string? Extract(IReadOnlyList<KeyValuePair<string, object?>> properties,
+    static string? Extract(IReadOnlyList<KeyValuePair<string, object?>> properties, int maxMessageLength,
         out object?[] arguments, out KeyValuePair<string, object?>[] structured)
     {
         string? template = null;
@@ -106,11 +127,15 @@ sealed class SpectreLogEntry
         {
             if (property.Key == "{OriginalFormat}")
             {
-                template = property.Value as string;
+                template = Truncate(property.Value as string, maxMessageLength);
                 continue;
             }
 
-            (values ??= []).Add(property);
+            // 超长字符串实参同样在捕获阶段截断，避免队列里塞进整段报文。
+            var value = property.Value is string text
+                ? Truncate(text, maxMessageLength)
+                : property.Value;
+            (values ??= []).Add(new KeyValuePair<string, object?>(property.Key, value));
         }
 
         structured = values?.ToArray() ?? [];

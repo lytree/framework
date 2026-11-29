@@ -14,6 +14,10 @@ public class SpectreLogOptionsTests
         var options = new SpectreLogOptions();
 
         await Assert.That(options.TimeFormat).IsEqualTo("yyyy-MM-dd HH:mm:ss");
+        await Assert.That(options.UseLocalTime).IsTrue();
+        await Assert.That(options.MaxMessageLength).IsEqualTo(0);
+        await Assert.That(options.ConsoleMinimumLevel).IsEqualTo(LogLevel.Trace);
+        await Assert.That(options.FileMinimumLevel).IsEqualTo(LogLevel.Trace);
         await Assert.That(options.IncludeScopes).IsFalse();
         await Assert.That(options.QueueCapacity).IsEqualTo(12000);
         await Assert.That(options.ConsoleOutput).IsTrue();
@@ -49,6 +53,7 @@ public class SpectreLogOptionsTests
         await Assert.That(() => options.QueueCapacity = 0).Throws<ArgumentOutOfRangeException>();
         await Assert.That(() => options.FileSizeLimitBytes = -1).Throws<ArgumentOutOfRangeException>();
         await Assert.That(() => options.MaxRollingFiles = -1).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => options.MaxMessageLength = -1).Throws<ArgumentOutOfRangeException>();
     }
 
     [Test]

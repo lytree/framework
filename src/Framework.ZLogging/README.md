@@ -47,6 +47,63 @@ builder.Logging.AddSpectreFile("logs/app.log", options => options.ConsoleOutput 
 三个入口的差异只有两点：是否预置 `FilePath`、是否预置 `ConsoleOutput = false`。
 `configure` 委托在预置之后执行，所以任何预置都可以被覆盖。
 
+## 完整示例
+
+一个可直接放进 `Program.cs` 的控制台 / 常驻服务示例：终端看 Info、文件留 Debug，按天分文件并按体积滚动，
+Provider 的生命周期交给 DI 容器托管。
+
+```csharp
+using Framework.ZLogging;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+var builder = Host.CreateApplicationBuilder(args);
+
+// 先清掉默认控制台 Provider，避免与 Spectre 重复输出。
+builder.Logging.ClearProviders();
+builder.Logging.SetMinimumLevel(LogLevel.Debug); // 全局放开，链路级过滤再各自收紧
+builder.Logging.AddSpectreConsoleAndFile("logs/app-{Date}.log", options =>
+{
+    options.TimeFormat = "yyyy-MM-dd HH:mm:ss.fff";
+    options.UseLocalTime = true;                  // 时间戳与 {Date} 都用本地时区
+    options.IncludeScopes = true;
+    options.MaxMessageLength = 16 * 1024;         // 超长报文入队前截断
+    options.ConsoleMinimumLevel = LogLevel.Information;
+    options.FileMinimumLevel = LogLevel.Debug;
+    options.FileSizeLimitBytes = 64 * 1024 * 1024;
+    options.MaxRollingFiles = 10;                 // 含基文件共 10 个
+});
+
+using var host = builder.Build();
+
+var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Demo");
+
+logger.LogInformation("服务启动，进程号 {Pid}", Environment.ProcessId);
+logger.LogDebug("这条只写入文件，不出现在终端");
+logger.LogWarning("订单 {OrderId} 金额异常：{Amount}", 1001, 99.5m);
+
+// 对象直接可视化：table / panel / json / hex 等指令见下文
+logger.LogInformation("配置 {Config:table}", new { Host = "0.0.0.0", Port = 8080 });
+
+try
+{
+    throw new InvalidOperationException("模拟异常");
+}
+catch (Exception ex)
+{
+    logger.LogError(ex, "处理订单失败 {OrderId}", 1001);
+}
+
+host.Run();
+```
+
+要点：
+
+- 不要用 `builder.Logging.AddProvider(new SpectreConsoleLoggerProvider(...))` 传入外部实例，`LoggerFactory` 不负责释放它，文件句柄会一直占用到进程结束；用上面的扩展方法注册即可。
+- 进程正常退出时容器会调用 `DisposeAsync` 排空队列并关闭文件；强制结束进程时缓冲区里最多一个刷盘周期（默认 1 秒）的日志可能丢失。
+- 日志文件路径支持 `{Date}` 占位符，常驻进程跨零点会自动切换到新一天的文件。
+
 ## 文件输出格式
 
 默认把日志写成与控制台同源的纯文本；把 `FileFormat` 设为 `Json` 即可切换为 JSON Lines
@@ -75,6 +132,27 @@ builder.Logging.AddSpectreConsoleAndFile("logs/app-{Date}.log", options =>
 | `Properties` | 结构化参数，按占位符名称原样序列化 |
 | `Scopes` | 启用 `IncludeScopes` 时出现 |
 | `Exception` | 类型、消息、堆栈与内部异常链 |
+
+## 时区、消息截断与链路分级
+
+```csharp
+builder.Logging.AddSpectreConsoleAndFile("logs/app-{Date}.log", options =>
+{
+    // 时间戳按本地时区输出（默认），{Date} 也用同一个时区；false 则两者都改用 UTC。
+    options.UseLocalTime = true;
+
+    // 单条消息上限：超长模板 / 字符串实参在入队前就被截断，保护内存与磁盘。
+    options.MaxMessageLength = 16 * 1024;
+
+    // 两条链路各留各的级别：终端只看 Info，文件仍保留 Debug。
+    options.ConsoleMinimumLevel = LogLevel.Information;
+    options.FileMinimumLevel = LogLevel.Debug;
+});
+```
+
+- 时间戳与 `{Date}` 文件名共用 `UseLocalTime`，不会再出现“文件名是本地日期、内容是 UTC”的错位。
+- `MaxMessageLength = 0`（默认）不截断；正数时截断处追加 `…<截断 N 字符>`，JSON 模式下的 `Properties` 字符串同样受限。
+- 链路级过滤在 `LoggerFactory` 全局过滤之后生效；要看到 `Debug`，全局最低级别也必须放开到 `Debug`。
 
 ## 文件写入方案
 
@@ -130,7 +208,7 @@ ANSI 颜色不会写入文件。
 
 | 约定 | 说明 |
 |------|------|
-| 级别过滤不在本包 | `IsEnabled` 只排除 `LogLevel.None`，真正的级别过滤交给 `LoggerFactory` 的 rules（`SetMinimumLevel` / `AddFilter`）；不要期望在 `SpectreLogOptions` 里设级别 |
+| 级别过滤分两层 | 全局级别仍由 `LoggerFactory` 的 rules（`SetMinimumLevel` / `AddFilter`）决定；本包的 `ConsoleMinimumLevel` / `FileMinimumLevel` 是在此之上的链路内二次过滤，两者叠加生效 |
 | `AddSpectreFile` 默认关闭控制台 | 它预置 `ConsoleOutput = false`；双输出请用 `AddSpectreConsoleAndFile`，或在 `configure` 里改回 `true` |
 | `QueueFullMode` 的实际语义 | 生产侧用 `ChannelWriter.TryWrite`，绝不阻塞业务线程：`DropOldest` 挤掉最旧一条、`DropWrite` 丢弃新消息、`Wait` 因 `TryWrite` 不等待而等价于丢弃。不允许丢日志请调大 `QueueCapacity` |
 | `MaxRollingFiles` 含基文件 | `= 5` 表示「基文件 + 4 个 `_N` 滚动文件」；基文件永不淘汰，只有带序号的滚动文件按最后写入时间淘汰 |
@@ -152,6 +230,8 @@ ANSI 颜色不会写入文件。
 | 分类 | 属性 | 默认值 |
 |------|------|--------|
 | 通用 | `TimeFormat` | `yyyy-MM-dd HH:mm:ss` |
+| | `UseLocalTime` | `true`（`false` 时按 UTC 输出，`{Date}` 同步改用 UTC 日期） |
+| | `MaxMessageLength` | `0`（不限制；设正数后超长模板 / 字符串实参会截断） |
 | | `LogLevelColors` | 各级别默认配色（`FrozenDictionary`） |
 | | `IncludeScopes` | `false` |
 | | `TimeProvider` | `TimeProvider.System` |
@@ -160,8 +240,10 @@ ANSI 颜色不会写入文件。
 | | `QueueFullMode` | `DropWrite`（`DropOldest` / `Wait` 亦可显式设置，语义见上表） |
 | | `BatchSize` | `100` |
 | 控制台 | `ConsoleOutput` | `true`（`AddSpectreFile` 会预置为 `false`） |
+| | `ConsoleMinimumLevel` | `Trace`（仅过滤控制台链路） |
 | | `ConsoleRenderWidth` | `0`（跟随终端） |
 | 文件 | `FileFormat` | `Text`（可改为 `Json` 输出 JSON Lines） |
+| | `FileMinimumLevel` | `Trace`（仅过滤文件链路） |
 | | `FilePath` | `null`（支持 `{Date}` 占位并按天自动切换） |
 | | `FileAppend` | `true` |
 | | `FileEncoding` | 无 BOM 的 UTF-8 |

@@ -17,6 +17,29 @@ public sealed class SpectreLogOptions
     /// <summary>时间戳格式，默认 <c>yyyy-MM-dd HH:mm:ss</c>。</summary>
     public string TimeFormat { get; set; } = "yyyy-MM-dd HH:mm:ss";
 
+    /// <summary>
+    /// 时间戳是否按本地时区输出，默认 <c>true</c>。
+    /// 为 <c>false</c> 时按 UTC 输出；JSON 落盘始终带偏移量，不受本项影响。
+    /// </summary>
+    public bool UseLocalTime { get; set; } = true;
+
+    int _maxMessageLength;
+
+    /// <summary>
+    /// 单条日志里字符串值的最大字符数，<c>0</c> 表示不限制（默认）。
+    /// 超过上限时在捕获阶段截断消息模板、字符串实参与作用域文本，
+    /// 避免超大报文同时占满队列内存与日志文件。
+    /// </summary>
+    public int MaxMessageLength
+    {
+        get => _maxMessageLength;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            _maxMessageLength = value;
+        }
+    }
+
     /// <summary>各 <see cref="LogLevel"/> 对应的 Spectre.Console 颜色名。未命中的级别回退为 <c>white</c>。</summary>
     public FrozenDictionary<LogLevel, string> LogLevelColors { get; set; } = CreateDefaultLogLevelColors();
 
@@ -87,6 +110,12 @@ public sealed class SpectreLogOptions
     public bool ConsoleOutput { get; set; } = true;
 
     /// <summary>
+    /// 控制台输出的最低级别，默认 <see cref="LogLevel.Trace"/>（不做额外过滤）。
+    /// 与 LoggerFactory 的全局过滤叠加生效：全局已过滤掉的日志不会到达本项。
+    /// </summary>
+    public LogLevel ConsoleMinimumLevel { get; set; } = LogLevel.Trace;
+
+    /// <summary>
     /// 控制台渲染宽度。<c>0</c> 表示跟随终端实际宽度；正数则强制该宽度，
     /// 便于表格等宽输出在重定向或快照测试中保持稳定。
     /// </summary>
@@ -103,8 +132,14 @@ public sealed class SpectreLogOptions
     public SpectreLogFileFormat FileFormat { get; set; } = SpectreLogFileFormat.Text;
 
     /// <summary>
+    /// 文件输出的最低级别，默认 <see cref="LogLevel.Trace"/>（不做额外过滤）。
+    /// 可用于「终端只看 Info、文件仍记 Debug」这类分级留存。
+    /// </summary>
+    public LogLevel FileMinimumLevel { get; set; } = LogLevel.Trace;
+
+    /// <summary>
     /// 日志文件路径。为 <c>null</c> / 空白时关闭文件输出。
-    /// 路径中可包含 <c>{Date}</c> 占位符，会替换为本地时间的 <c>yyyy-MM-dd</c>；
+    /// 路径中可包含 <c>{Date}</c> 占位符，会替换为 <see cref="UseLocalTime"/> 对应时区的 <c>yyyy-MM-dd</c>；
     /// 常驻进程跨零点后会自动切换到新一天的文件，无需重启。
     /// </summary>
     public string? FilePath { get; set; }
@@ -255,6 +290,12 @@ public sealed class SpectreLogOptions
 
     /// <summary>最终生效的时间源，避免每条日志重复判空。</summary>
     internal TimeProvider Clock => TimeProvider ?? TimeProvider.System;
+
+    /// <summary>
+    /// 按 <see cref="UseLocalTime"/> 取当前时间。
+    /// 文件内容的 Timestamp 与 <c>{Date}</c> 占位符都走这里，保证两者时区一致。
+    /// </summary>
+    internal DateTimeOffset Now() => UseLocalTime ? Clock.GetLocalNow() : Clock.GetUtcNow();
 }
 
 /// <summary>日志文件的输出格式。</summary>
