@@ -43,8 +43,11 @@ public sealed class SpectreMemberOptions
 /// <summary>表格外观配置。</summary>
 public sealed class SpectreTableOptions
 {
-    /// <summary>排布方向。</summary>
-    public SpectreTableLayout Layout { get; set; } = SpectreTableLayout.Vertical;
+    /// <summary>
+    /// 排布方向。默认 <see cref="SpectreTableLayout.Auto"/>：单个对象用竖表（成员为行），
+    /// 对象集合用横表（成员为列、元素为行），字典用键值表——即 Dumpify 的自动布局。
+    /// </summary>
+    public SpectreTableLayout Layout { get; set; } = SpectreTableLayout.Auto;
 
     /// <summary>边框样式。</summary>
     public SpectreTableBorderStyle BorderStyle { get; set; } = SpectreTableBorderStyle.Rounded;
@@ -202,6 +205,50 @@ public sealed class SpectreObjectPrinter
     public static bool IsScalar(object? value) => value is null or string or char or decimal
         or DateTime or DateTimeOffset or DateOnly or TimeOnly or TimeSpan or Guid or Uri
         or Type or Delegate || value.GetType().IsPrimitive || value.GetType().IsEnum;
+
+    /// <summary>
+    /// 判断日志实参是否适合自动按 Dumpify 风格展开（无需 <c>{Value:obj}</c> 指令）。
+    ///
+    /// <para>以下值保持原生文本形态：标量、异常、<see cref="IRenderable"/>、
+    /// 自带 <c>ToString</c> 的业务类型（如 <see cref="Version"/>、<see cref="System.Net.IPAddress"/>），
+    /// 以及元素本身是标量的集合（如 <c>List&lt;int&gt;</c>、<c>string[]</c>）。</para>
+    /// <para>record、匿名类型、元组与元素为复杂对象的集合会被展开。</para>
+    /// </summary>
+    public static bool CanAutoDump(object? value)
+    {
+        if (value is null or DBNull || IsScalar(value) || value is Exception || value is IRenderable) return false;
+
+        var type = value.GetType();
+        // 匿名类型由编译器生成 ToString，但不会标 CompilerGenerated，需要单独识别。
+        if (type.Name.Contains("AnonymousType", StringComparison.Ordinal)) return true;
+        if (value is System.Runtime.CompilerServices.ITuple) return true;
+        if (HasCustomToString(type)) return false;
+
+        return value is not IEnumerable
+               || EnumerableElementType(type) is not { } elementType
+               || !IsScalarType(elementType);
+    }
+
+    static bool HasCustomToString(Type type)
+    {
+        var method = type.GetMethod(nameof(ToString), BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes);
+        if (method is null) return false;
+        var declaring = method.DeclaringType;
+        if (declaring == typeof(object) || declaring == typeof(ValueType)) return false;
+        // record 的 ToString 由编译器生成，展开成表格比 "Person { Name = ... }" 更易读。
+        return !method.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), inherit: false);
+    }
+
+    static Type? EnumerableElementType(Type type)
+    {
+        if (type.IsArray) return type.GetElementType();
+        foreach (var contract in type.GetInterfaces())
+        {
+            if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+                return contract.GetGenericArguments()[0];
+        }
+        return null;
+    }
 
     /// <summary>按终端实际宽度渲染。</summary>
     public IRenderable Render(object? value) => Render(value, AnsiConsole.Profile.Width);

@@ -238,6 +238,34 @@ logger.LogInformation("应付 {Amount:money}", 1234.5);   // ￥1,234.50
 专用格式在控制台渲染为表格 / 面板，在日志文件中退化为等宽纯文本——信息不丢失，但控制台的
 ANSI 颜色不会写入文件。
 
+## 自动对象转储（Dumpify 风格）
+
+未加指令的复杂对象实参默认就会自动展开，不需要写 `:obj`：
+
+```csharp
+logger.LogInformation("订单 {Order}", order);             // 单个对象 → 竖表
+logger.LogInformation("列表 {Items}", (object)items);     // 对象集合 → 横表
+logger.LogInformation("字典 {Map}", (object)map);         // 键值表
+```
+
+正文里保留 `<0: Order>` 占位提示，随后附上展开内容。自动判断规则：
+
+| 值 | 行为 |
+|----|------|
+| 标量（`int` / `string` / `DateTime` / `Guid` …） | 原样内联 |
+| `Exception` / `IRenderable` | 原样内联（异常另有专门链路） |
+| 自带 `ToString` 的类型（`Version` / `IPAddress` …） | 原样内联 |
+| 标量集合（`int[]` / `string[]`） | 原样内联为 `1, 2, 3` |
+| record / 匿名类型 / 元组 / 元素为复杂对象的集合 | 自动展开 |
+
+布局由 `ObjectPrinter.DumpOptions.Table.Layout` 控制，默认 `Auto`：单个对象竖表、
+对象集合横表、字典键值表。显式指令（`{Data:json}`、`{Data:panel}` 等）始终优先。
+需要回到纯 `ToString()` 行为时关闭：
+
+```csharp
+options.AutoDumpComplexArguments = false;
+```
+
 ## 需要注意的行为约定
 
 | 约定 | 说明 |

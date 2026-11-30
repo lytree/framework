@@ -212,6 +212,13 @@ public sealed class SpectreLogOptions
     /// <summary>对象渲染器：决定 <c>{Value:obj}</c> 这类结构化参数如何可视化。</summary>
     public SpectreObjectPrinter ObjectPrinter { get; } = new();
 
+    /// <summary>
+    /// 是否自动把复杂对象实参按 Dumpify 风格展开（表格 / 面板），而不是退化为 <c>ToString()</c>。
+    /// 默认开启。标量、自带 <c>ToString</c> 的类型与标量集合不受影响；
+    /// 显式指令（如 <c>{Data:json}</c>）始终优先。
+    /// </summary>
+    public bool AutoDumpComplexArguments { get; set; } = true;
+
     readonly ConcurrentDictionary<string, Func<object?, SpectreObjectPrinter, IRenderable>> _formats = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>

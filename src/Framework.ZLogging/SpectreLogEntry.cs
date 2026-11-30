@@ -199,22 +199,28 @@ sealed class SpectreMessageFormatter
             var comma = token.IndexOf(',');
             var formatStart = colon < 0 ? comma : comma < 0 ? -1 : Math.Min(colon, comma);
 
+            var value = arguments[argumentIndex];
             var renderer = default(Func<object?, SpectreObjectPrinter, IRenderable>);
-            var specialFormat = colon >= 0 && options.TryGetFormat(token[(colon + 1)..], out renderer);
+            var explicitFormat = colon >= 0 && options.TryGetFormat(token[(colon + 1)..], out renderer);
+            // 没有显式指令时，复杂对象自动按 Dumpify 布局展开；标量与自带 ToString 的类型不受影响。
+            var autoDump = !explicitFormat && options.AutoDumpComplexArguments
+                && SpectreObjectPrinter.CanAutoDump(value);
+            if (autoDump)
+                renderer = static (argument, printer) => printer.Render(argument, printer.Width);
 
-            if (specialFormat) objects.Add(new(argumentIndex, arguments[argumentIndex], renderer!));
+            if (explicitFormat || autoDump) objects.Add(new(argumentIndex, value, renderer!));
 
             // 专用格式在正文里留占位提示，避免读者以为参数丢了。
-            values.Add(specialFormat
-                ? $"<{argumentIndex}: {arguments[argumentIndex]?.GetType().Name ?? "null"}>"
-                : arguments[argumentIndex]);
+            values.Add(explicitFormat || autoDump
+                ? $"<{argumentIndex}: {value?.GetType().Name ?? "null"}>"
+                : value);
 
             composite.Append('{').Append(argumentIndex);
 
             if (formatStart >= 0)
             {
                 // 消费专用格式指令（冒号之后的部分），保留其前面的对齐 / 宽度语法。
-                var suffixEnd = specialFormat ? colon : token.Length;
+                var suffixEnd = explicitFormat ? colon : token.Length;
                 composite.Append(token.AsSpan(formatStart, suffixEnd - formatStart));
             }
             composite.Append('}');
