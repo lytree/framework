@@ -167,6 +167,8 @@ sealed class SpectreMessageFormatter
         var arguments = entry.Arguments;
         var objects = new List<SpectreLogArgument>();
         var composite = new StringBuilder(template.Length);
+        // 去掉格式说明符、只保留对齐的回退模板：未知指令 / 非法格式串不至于把整条消息吞掉。
+        var fallback = new StringBuilder(template.Length);
         var values = new List<object?>();
         var argumentIndex = 0;
 
@@ -176,6 +178,7 @@ sealed class SpectreMessageFormatter
             if (character is '{' or '}' && position + 1 < template.Length && template[position + 1] == character)
             {
                 composite.Append(character, 2);
+                fallback.Append(character, 2);
                 position += 2;
                 continue;
             }
@@ -183,6 +186,7 @@ sealed class SpectreMessageFormatter
             if (character != '{')
             {
                 composite.Append(character);
+                fallback.Append(character);
                 position++;
                 continue;
             }
@@ -197,16 +201,23 @@ sealed class SpectreMessageFormatter
             var token = template[(position + 1)..closing];
             var colon = token.IndexOf(':');
             var comma = token.IndexOf(',');
-            var formatStart = colon < 0 ? comma : comma < 0 ? -1 : Math.Min(colon, comma);
+            // 对齐与格式说明符的起点：两者取最先出现的那个。没有指令时要完整保留（如 {Price:N2}）。
+            var formatStart = comma >= 0 && colon >= 0 ? Math.Min(comma, colon) : Math.Max(comma, colon);
 
             var value = arguments[argumentIndex];
+            var format = colon >= 0 ? token[(colon + 1)..] : null;
             var renderer = default(Func<object?, SpectreObjectPrinter, IRenderable>);
-            var explicitFormat = colon >= 0 && options.TryGetFormat(token[(colon + 1)..], out renderer);
+            var explicitFormat = format is not null && options.TryGetFormat(format, out renderer);
             // 没有显式指令时，复杂对象自动按 Dumpify 布局展开；标量与自带 ToString 的类型不受影响。
             var autoDump = !explicitFormat && options.AutoDumpComplexArguments
                 && SpectreObjectPrinter.CanAutoDump(value);
             if (autoDump)
                 renderer = static (argument, printer) => printer.Render(argument, printer.Width);
+
+            // 未注册的冒号后缀：只有看起来像 .NET 格式串（N2 / yyyy-MM-dd / 0.00）时才保留；
+            // 否则按历史行为丢弃，避免 {Data:nosuchformat} 被数值类型当字面量输出。
+            var keepFormat = !explicitFormat && !autoDump && format is { Length: > 0 }
+                && IsDotNetFormat(format, value);
 
             if (explicitFormat || autoDump) objects.Add(new(argumentIndex, value, renderer!));
 
@@ -216,14 +227,23 @@ sealed class SpectreMessageFormatter
                 : value);
 
             composite.Append('{').Append(argumentIndex);
+            fallback.Append('{').Append(argumentIndex);
 
             if (formatStart >= 0)
             {
-                // 消费专用格式指令（冒号之后的部分），保留其前面的对齐 / 宽度语法。
-                var suffixEnd = explicitFormat ? colon : token.Length;
-                composite.Append(token.AsSpan(formatStart, suffixEnd - formatStart));
+                // 对齐部分（,10）始终保留；格式说明符仅在确认是 .NET 格式时保留。
+                var hasAlignment = token[formatStart] == ',';
+                var alignmentEnd = hasAlignment ? (colon > formatStart ? colon : token.Length) : formatStart;
+                var suffixEnd = keepFormat ? token.Length : alignmentEnd;
+                if (suffixEnd > formatStart)
+                    composite.Append(token.AsSpan(formatStart, suffixEnd - formatStart));
+
+                // 回退模板只保留对齐宽度，格式说明符在 string.Format 失败时被丢弃。
+                if (hasAlignment)
+                    fallback.Append(token.AsSpan(formatStart, alignmentEnd - formatStart));
             }
             composite.Append('}');
+            fallback.Append('}');
             argumentIndex++;
             position = closing + 1;
         }
@@ -231,15 +251,49 @@ sealed class SpectreMessageFormatter
         // 没有专用格式时同样走重建后的模板。
         // 不能直接 string.Format(template)：命名占位符（{Index}）只有 LogValuesFormatter 才认识，
         // string.Format 只认位置索引 {0}，直接传会把命名占位符当成格式串而抛异常。
+        var formatted = values.Select(FormatPlainArgument).ToArray();
         try
         {
-            return (string.Format(CultureInfo.InvariantCulture, composite.ToString(),
-                values.Select(FormatPlainArgument).ToArray()), objects);
+            return (string.Format(CultureInfo.InvariantCulture, composite.ToString(), formatted), objects);
         }
         catch (FormatException)
         {
-            return (template, objects);
+            try
+            {
+                return (string.Format(CultureInfo.InvariantCulture, fallback.ToString(), formatted), objects);
+            }
+            catch (FormatException)
+            {
+                return (template, objects);
+            }
         }
+    }
+
+    /// <summary>
+    /// 判断冒号后的参数是否是 .NET 格式串（<c>N2</c> / <c>X4</c> / <c>yyyy-MM-dd</c> / <c>0.00</c>），
+    /// 用于区分标准格式化与未注册的 Spectre 指令。日期 / 时间类型的自定义格式一律放行。
+    /// </summary>
+    static bool IsDotNetFormat(string format, object? value)
+    {
+        if (value is null || format.Length == 0) return false;
+        if (value is DateTime or DateTimeOffset or DateOnly or TimeOnly or TimeSpan) return true;
+        if (value is not IFormattable) return false;
+
+        if (char.IsLetter(format[0]))
+        {
+            // 标准格式：单字母（N / D / X / O …）或单字母 + 1~2 位数字（N2 / X4）。
+            if (format.Length == 1) return true;
+            if (format.Length > 3) return false;
+            for (var index = 1; index < format.Length; index++)
+                if (!char.IsDigit(format[index])) return false;
+            return true;
+        }
+
+        // 自定义数字格式：0 # . , % ; E 等。
+        foreach (var character in format)
+            if (char.IsDigit(character) || character is '#' or '.' or ',' or '%' or ';' or 'E' or 'e')
+                return true;
+        return false;
     }
 
     /// <summary>把未命中专用格式的实参转成与 ILogger 原生一致的文本形态。</summary>

@@ -15,7 +15,8 @@
 | `SpectreFileConsole.cs` | `SpectreFileConsole` | 文件版 `IAnsiConsole`：所有 Spectre 渲染对象与插值直接写入文件 |
 | `SpectreObjectPrinter.cs` | `SpectreObjectPrinter` | 任意对象 → 表格 / 树 / JSON / 十六进制；循环引用与深度保护 |
 | `SpectreLogFormats.cs` | 内置格式注册 | `{Value:table}`、`{Value:panel}`、`{Value:json}` 等指令的默认实现 |
-| `SpectreLoggingExtensions.cs` | `SpectreLoggingExtensions` / `SpectreOutputExtensions` | 注册扩展 + `Write` / `WriteLine` / `Tree` / `Panel` / `Progress` 等控制台输出方法 |
+| `SpectreLoggingExtensions.cs` | `SpectreLoggingExtensions` | 注册扩展：仅控制台 / 仅文件 / 双输出 |
+| `SpectreLogInterpolatedStringHandlers.cs` | `SpectreLogInterpolatedExtensions` | ZLogger 风格 `$"..."` 插值日志（模板 + 结构化参数） |
 
 ## 快速上手
 
@@ -204,6 +205,26 @@ console.MarkupLineInterpolated($"[green]完成 {name}[/]");
 - 写入内部加锁串行化，可从多个线程调用。
 - 与日志 Provider 的文件输出相互独立；**不要配置成同一个文件路径**，否则两个写入方会互相覆盖。
 - 支持 `{Date}` 占位符、环境变量与相对路径（基于应用目录），默认无 BOM 的 UTF-8。
+
+## ZLogger 风格插值日志
+
+`ZLog*` 扩展用 C# 插值字符串处理器把 `$"..."` 直接变成「消息模板 + 结构化参数」，
+不需要再写 `{Name}` 占位符：
+
+```csharp
+logger.ZLogInformation($"用户 {user} 下单 {orderId}");
+logger.ZLogError(exception, $"支付失败 {orderId}，金额 {amount:N2}");
+logger.ZLog(LogLevel.Warning, $"重试第 {attempt} 次");
+```
+
+- 属性名取自表达式的源码文本（`CallerArgumentExpression`），JSON 落盘可直接按字段检索；
+- 格式说明符照常生效（`{amount:N2}`），Spectre 指令同样可用（`{order:table}`）；
+- 复杂对象仍按自动转储规则展开（`{order}`）；
+- 级别未启用时处理器直接跳过，不构建模板与参数；
+- 需要显式命名时用 `(名称, 值)` 元组：`$"{(Name: \"id\", Value: orderId)}"`。
+
+> 方法名必须带 `ZLog` 前缀：`LogInformation` 等实例方法优先于扩展方法，直接写
+> `logger.LogInformation($"...")` 会走 Microsoft 原生实现，插值结果被当成普通消息文本。
 
 ## 自定义指令（消息模板专用格式）
 
