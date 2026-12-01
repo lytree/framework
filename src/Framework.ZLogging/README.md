@@ -135,6 +135,16 @@ builder.Logging.AddSpectreConsoleAndFile("logs/app-{Date}.log", options =>
 | `Scopes` | 启用 `IncludeScopes` 时出现 |
 | `Exception` | 类型、消息、堆栈与内部异常链 |
 
+`Properties` 默认原样序列化；大集合、图片字节等会把单行 JSON 撑得很大。
+需要限制单条属性值时设置 `JsonMaxPropertyLength`：
+
+```csharp
+options.JsonMaxPropertyLength = 2048;
+```
+
+超限时字符串截断并追加 `…`；`byte[]` 变为 `<byte[长度] 前 16 字节十六进制>` 摘要；
+其余对象先序列化为 JSON，超长则整体降级为带省略号的字符串，保证每行仍是合法 JSON。
+
 ## 时区、消息截断与链路分级
 
 ```csharp
@@ -305,7 +315,7 @@ options.AutoDumpComplexArguments = false;
 - **后台单消费者**：消费队列固定 1 个读取者，控制台输出天然串行。
   这点很关键——`AnsiConsole` 本身并非线程安全，单消费者省掉了一层锁和一处死锁风险。
 - **队列满不阻塞**：默认 `BoundedChannelFullMode.DropWrite`，丢弃新消息并立即返回，
-  绝不阻塞业务线程。日志不允许丢失时可改为 `Wait` 让生产者等待。
+  绝不阻塞业务线程。`Wait` 不会真正等待（`TryWrite` 不阻塞），需要不丢日志请调大 `QueueCapacity`。
 - **日志失败不影响业务**：所有异常在内部捕获并交给 `InternalErrorLogger`，绝不冒泡打断业务代码。
 
 ## 配置项速查
@@ -326,6 +336,7 @@ options.AutoDumpComplexArguments = false;
 | | `ConsoleMinimumLevel` | `Trace`（仅过滤控制台链路） |
 | | `ConsoleRenderWidth` | `0`（跟随终端） |
 | 文件 | `FileFormat` | `Text`（可改为 `Json` 输出 JSON Lines） |
+| | `JsonMaxPropertyLength` | `0`（不限制；正数限制单条 JSON 属性值长度） |
 | | `FileMinimumLevel` | `Trace`（仅过滤文件链路） |
 | | `FilePath` | `null`（支持 `{Date}` 占位并按天自动切换） |
 | | `FileAppend` | `true` |

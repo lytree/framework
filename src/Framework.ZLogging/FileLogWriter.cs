@@ -107,7 +107,7 @@ sealed class FileLogWriter : IAsyncDisposable
     /// <summary>按 <see cref="SpectreLogOptions.FileFormat"/> 把一条日志渲染为落盘文本。</summary>
     public string Format(SpectreLogEntry entry)
         => options.FileFormat == SpectreLogFileFormat.Json
-            ? JsonLogFormatter.Format(entry, formatter)
+            ? JsonLogFormatter.Format(entry, formatter, options.JsonMaxPropertyLength)
             : FormatText(entry);
 
     /// <summary>把一条日志渲染为纯文本块（含时间戳、级别、Category 与专用格式的文本化输出）。</summary>

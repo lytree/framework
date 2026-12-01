@@ -155,6 +155,64 @@ public class JsonFileOutputTests(TempDirectory temp)
         await Assert.That(data.Length).IsLessThan(200);
     }
 
+    [Test]
+    public async Task JsonMaxPropertyLength_TruncatesString()
+    {
+        var content = await WriteJsonAsync(temp,
+            logger => logger.LogInformation("payload {Data}", new string('x', 200)),
+            options => options.JsonMaxPropertyLength = 32);
+
+        using var document = JsonDocument.Parse(content.Trim());
+        var data = document.RootElement.GetProperty("Properties").GetProperty("Data").GetString()!;
+        await Assert.That(data.Length).IsEqualTo(32);
+        await Assert.That(data).EndsWith("…");
+    }
+
+    [Test]
+    public async Task JsonMaxPropertyLength_SummarizesByteArray()
+    {
+        var bytes = new byte[1024];
+        for (var index = 0; index < bytes.Length; index++)
+            bytes[index] = (byte)index;
+
+        var content = await WriteJsonAsync(temp,
+            logger => logger.LogInformation("raw {Raw}", (object)bytes),
+            options => options.JsonMaxPropertyLength = 64);
+
+        using var document = JsonDocument.Parse(content.Trim());
+        var raw = document.RootElement.GetProperty("Properties").GetProperty("Raw").GetString()!;
+        await Assert.That(raw).IsEqualTo("<byte[1024] 000102030405060708090A0B0C0D0E0F>");
+    }
+
+    [Test]
+    public async Task JsonMaxPropertyLength_TruncatesComplexObject()
+    {
+        var values = Enumerable.Range(0, 100).ToArray();
+        var content = await WriteJsonAsync(temp,
+            logger => logger.LogInformation("values {Values}", (object)values),
+            options => options.JsonMaxPropertyLength = 48);
+
+        using var document = JsonDocument.Parse(content.Trim());
+        var value = document.RootElement.GetProperty("Properties").GetProperty("Values");
+        // 超长的结构化值整体降级为字符串，JSON 本身仍然合法。
+        await Assert.That(value.ValueKind).IsEqualTo(JsonValueKind.String);
+        var text = value.GetString()!;
+        await Assert.That(text.Length).IsEqualTo(48);
+        await Assert.That(text).EndsWith("…");
+    }
+
+    [Test]
+    public async Task JsonProperty_IsNotTruncatedByDefault()
+    {
+        var text = new string('y', 500);
+        var content = await WriteJsonAsync(temp,
+            logger => logger.LogInformation("payload {Data}", text));
+
+        using var document = JsonDocument.Parse(content.Trim());
+        await Assert.That(document.RootElement.GetProperty("Properties").GetProperty("Data").GetString())
+            .IsEqualTo(text);
+    }
+
     sealed class ThrowingValue
     {
         public string Boom => throw new InvalidOperationException("getter failed");

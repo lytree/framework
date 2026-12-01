@@ -30,7 +30,10 @@ static class JsonLogFormatter
     };
 
     /// <summary>渲染为不含换行的 JSON 文本；调用方负责补行尾换行。</summary>
-    public static string Format(SpectreLogEntry entry, SpectreMessageFormatter formatter)
+    /// <param name="entry">日志快照。</param>
+    /// <param name="formatter">消息模板格式化器。</param>
+    /// <param name="maxPropertyLength">单条属性值的最大字符数，<c>0</c> 表示不限制。</param>
+    public static string Format(SpectreLogEntry entry, SpectreMessageFormatter formatter, int maxPropertyLength)
     {
         var (message, _) = formatter.Format(entry);
         using var buffer = new MemoryStream(512);
@@ -60,7 +63,7 @@ static class JsonLogFormatter
                 foreach (var property in entry.Properties)
                 {
                     writer.WritePropertyName(property.Key);
-                    WriteValue(writer, property.Value);
+                    WriteValue(writer, property.Value, maxPropertyLength);
                 }
                 writer.WriteEndObject();
             }
@@ -80,7 +83,7 @@ static class JsonLogFormatter
         return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
-    static void WriteValue(Utf8JsonWriter writer, object? value)
+    static void WriteValue(Utf8JsonWriter writer, object? value, int maxLength)
     {
         if (value is null)
         {
@@ -88,6 +91,44 @@ static class JsonLogFormatter
             return;
         }
 
+        if (maxLength <= 0)
+        {
+            WriteSerialized(writer, value);
+            return;
+        }
+
+        if (value is string text)
+        {
+            writer.WriteStringValue(Truncate(text, maxLength));
+            return;
+        }
+
+        if (value is byte[] bytes)
+        {
+            // 二进制不落 Base64：体积膨胀且不可读，改为长度 + 前 16 字节摘要。
+            var preview = Convert.ToHexString(bytes.AsSpan(0, Math.Min(16, bytes.Length)));
+            writer.WriteStringValue(Truncate($"<byte[{bytes.Length}] {preview}>", maxLength));
+            return;
+        }
+
+        try
+        {
+            // 按运行时类型序列化；超长时整体降级为带省略号的字符串，保持 JSON 仍然合法。
+            var json = JsonSerializer.Serialize(value, value.GetType(), ValueOptions);
+            if (json.Length <= maxLength)
+                writer.WriteRawValue(json);
+            else
+                writer.WriteStringValue(Truncate(json, maxLength));
+        }
+        catch (Exception)
+        {
+            // 不可序列化的类型（如带副作用的 getter）降级为 ToString，绝不让日志本身抛异常。
+            writer.WriteStringValue(Truncate(value.ToString() ?? string.Empty, maxLength));
+        }
+    }
+
+    static void WriteSerialized(Utf8JsonWriter writer, object value)
+    {
         try
         {
             // 按运行时类型序列化；先落到字符串再写入，避免中途失败把 writer 状态写坏。
@@ -98,6 +139,13 @@ static class JsonLogFormatter
             // 不可序列化的类型（如带副作用的 getter）降级为 ToString，绝不让日志本身抛异常。
             writer.WriteStringValue(value.ToString());
         }
+    }
+
+    static string Truncate(string value, int maxLength)
+    {
+        if (maxLength <= 0) return string.Empty;
+        if (value.Length <= maxLength) return value;
+        return maxLength == 1 ? "…" : string.Concat(value.AsSpan(0, maxLength - 1), "…");
     }
 
     static void WriteException(Utf8JsonWriter writer, Exception exception)

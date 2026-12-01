@@ -131,6 +131,25 @@ public sealed class SpectreLogOptions
     /// </summary>
     public SpectreLogFileFormat FileFormat { get; set; } = SpectreLogFileFormat.Text;
 
+    int _jsonMaxPropertyLength;
+
+    /// <summary>
+    /// <see cref="SpectreLogFileFormat.Json"/> 下单条属性值的最大字符数，<c>0</c> 表示不限制（默认）。
+    ///
+    /// 超限时按类型降级：字符串直接截断；<see cref="byte"/> 数组改为
+    /// <c>&lt;byte[长度] 前 16 字节十六进制&gt;</c> 摘要；其余对象先序列化为 JSON，
+    /// 超长则整体作为一个带省略号的字符串写入，避免大集合 / 二进制撑爆日志文件。
+    /// </summary>
+    public int JsonMaxPropertyLength
+    {
+        get => _jsonMaxPropertyLength;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            _jsonMaxPropertyLength = value;
+        }
+    }
+
     /// <summary>
     /// 文件输出的最低级别，默认 <see cref="LogLevel.Trace"/>（不做额外过滤）。
     /// 可用于「终端只看 Info、文件仍记 Debug」这类分级留存。
