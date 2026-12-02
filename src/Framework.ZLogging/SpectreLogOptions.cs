@@ -110,6 +110,16 @@ public sealed class SpectreLogOptions
     public bool ConsoleOutput { get; set; } = true;
 
     /// <summary>
+    /// 共享的 <see cref="IAnsiConsole"/> 实例；为 <c>null</c> 时自建一个非交互 console（默认）。
+    ///
+    /// 传入 <c>AnsiConsole.Console</c> 可让日志与 <c>Live</c> / <c>Progress</c> 等动态显示共用同一终端：
+    /// Spectre 的渲染钩子会把日志行滚动到动态区域上方，避免互相覆盖。
+    /// 共享实例由调用方负责释放，本包不会对它调用 <c>Dispose</c>；
+    /// 此时 <see cref="ConsoleRenderWidth"/> 不再修改其 <c>Profile</c>。
+    /// </summary>
+    public IAnsiConsole? Console { get; set; }
+
+    /// <summary>
     /// 控制台输出的最低级别，默认 <see cref="LogLevel.Trace"/>（不做额外过滤）。
     /// 与 LoggerFactory 的全局过滤叠加生效：全局已过滤掉的日志不会到达本项。
     /// </summary>

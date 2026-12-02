@@ -182,6 +182,40 @@ public class SpectreLogFormatTests(TempDirectory temp)
         await Assert.That(content).Contains("循环引用");
     }
 
+    [Test]
+    public async Task ImageFormat_RendersFileMetadata()
+    {
+        var path = temp.NewFile(".png");
+        await File.WriteAllBytesAsync(path, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
+
+        var content = await Write(temp, _ => { }, logger =>
+            logger.LogInformation("截图 {Path:image}", path));
+
+        await Assert.That(content).Contains("Path");
+        await Assert.That(content).Contains(Path.GetFileName(path));
+        await Assert.That(content).Contains("8 bytes");
+        await Assert.That(content).Contains("SHA-256");
+    }
+
+    [Test]
+    public async Task ImageFormat_RendersByteArraySummary()
+    {
+        var content = await Write(temp, _ => { }, logger =>
+            logger.LogInformation("raw {Data:image}", (object)new byte[] { 1, 2, 3, 4 }));
+
+        await Assert.That(content).Contains("4 bytes");
+        await Assert.That(content).Contains("01020304");
+    }
+
+    [Test]
+    public async Task ImageFormat_MissingFile_IsReported()
+    {
+        var content = await Write(temp, _ => { }, logger =>
+            logger.LogInformation("shot {Path:image}", Path.Combine(temp.Path, "missing.png")));
+
+        await Assert.That(content).Contains("文件不存在");
+    }
+
     sealed class Node
     {
         public string Name { get; set; } = "root";

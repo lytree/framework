@@ -1,6 +1,7 @@
 using Spectre.Console;
 using Spectre.Console.Rendering;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -45,6 +46,7 @@ internal static class SpectreLogFormats
         options.RegisterFormat("tree", static (value, printer) => RenderTree(value, printer));
         options.RegisterFormat("hex", static (value, printer) => RenderHex(value, printer));
         options.RegisterFormat("base64", static (value, printer) => RenderBase64(value, printer));
+        options.RegisterFormat("image", static (value, _) => RenderImageInfo(value));
         options.RegisterFormat("exception", static (value, _) => value switch
         {
             null => new Text("null"),
@@ -52,6 +54,73 @@ internal static class SpectreLogFormats
             _ => throw new ArgumentException(":exception 需要 Exception。")
         });
     }
+
+    /// <summary>
+    /// <c>:image</c>：不依赖图像解码库，只输出可检索的元数据摘要
+    /// （路径 / 体积 / 修改时间 / 格式 / 前 64KB 的 SHA-256 指纹）。
+    /// 终端缩略图仍可通过 <c>RegisterFormat("image", ...)</c> 覆盖为 ImageSharp 渲染。
+    /// </summary>
+    static IRenderable RenderImageInfo(object? value)
+    {
+        var path = value switch
+        {
+            string text => text,
+            FileInfo file => file.FullName,
+            _ => null
+        };
+
+        if (path is null && value is not byte[] data)
+            return new Text(AsText(value));
+
+        var table = new Table()
+            .Border(TableBorder.Rounded)
+            .AddColumn("Item")
+            .AddColumn("Value");
+
+        if (path is not null)
+        {
+            table.AddRow("Path", path);
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists)
+                {
+                    table.AddRow("Status", "文件不存在");
+                    return table;
+                }
+
+                table.AddRow("Size", info.Length.ToString("N0", CultureInfo.InvariantCulture) + " bytes");
+                table.AddRow("Modified", info.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+                table.AddRow("Format", info.Extension);
+                using var stream = info.OpenRead();
+                table.AddRow("SHA-256(前64KB)", HashPrefix(stream));
+            }
+            catch (Exception exception)
+            {
+                table.AddRow("Status", exception.GetType().Name + ": " + exception.Message);
+            }
+            return table;
+        }
+
+        data = (byte[])value!;
+        table.AddRow("Size", data.Length.ToString("N0", CultureInfo.InvariantCulture) + " bytes");
+        table.AddRow("Magic", Convert.ToHexString(data.AsSpan(0, Math.Min(16, data.Length))));
+        table.AddRow("SHA-256(前64KB)", HashPrefix(data));
+        return table;
+    }
+
+    static string HashPrefix(Stream stream)
+    {
+        var buffer = new byte[64 * 1024];
+        var read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+        return ShortHash(buffer.AsSpan(0, read));
+    }
+
+    static string HashPrefix(byte[] data)
+        => ShortHash(data.AsSpan(0, Math.Min(data.Length, 64 * 1024)));
+
+    static string ShortHash(ReadOnlySpan<byte> data)
+        => Convert.ToHexString(SHA256.HashData(data))[..16] + "…";
 
     static string AsText(object? value) => value switch
     {

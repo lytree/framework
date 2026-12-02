@@ -134,6 +134,29 @@ public class InterpolatedLoggingTests(TempDirectory temp)
     }
 
     [Test]
+    public async Task DuplicateExpressions_GetUniquePropertyNames()
+    {
+        var value = 7;
+        var content = await Write(temp,
+            logger => logger.ZLogInformation($"a {value} b {value}"),
+            options => options.FileFormat = SpectreLogFileFormat.Json);
+
+        using var document = JsonDocument.Parse(content.Trim());
+        var properties = document.RootElement.GetProperty("Properties");
+        await Assert.That(properties.GetProperty("value").GetInt32()).IsEqualTo(7);
+        await Assert.That(properties.GetProperty("value_2").GetInt32()).IsEqualTo(7);
+    }
+
+    [Test]
+    public async Task Alignment_IsPreserved()
+    {
+        var count = 1;
+        var content = await Write(temp, logger => logger.ZLogInformation($"value {count,5}|"));
+
+        await Assert.That(content).Contains("value     1|");
+    }
+
+    [Test]
     public async Task NamedTuple_UsesExplicitPropertyName()
     {
         var orderId = 42;

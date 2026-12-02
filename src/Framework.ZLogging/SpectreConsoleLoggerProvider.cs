@@ -42,13 +42,16 @@ sealed class SpectreLogProcessor : IAsyncDisposable
 
         if (options.ConsoleOutput)
         {
-            console = AnsiConsole.Create(new AnsiConsoleSettings
+            // 共享实例（如 AnsiConsole.Console）能接入 Spectre 的渲染钩子，
+            // 让日志行与 Live / Progress 动态区域正确错开；自建实例则完全由本包掌控。
+            console = options.Console ?? AnsiConsole.Create(new AnsiConsoleSettings
             {
                 Ansi = AnsiSupport.Detect,
                 ColorSystem = ColorSystemSupport.Detect,
                 Interactive = InteractionSupport.No
             });
-            if (options.ConsoleRenderWidth > 0) console.Profile.Width = options.ConsoleRenderWidth;
+            if (options.Console is null && options.ConsoleRenderWidth > 0)
+                console.Profile.Width = options.ConsoleRenderWidth;
             // 绑定终端实际宽度，表格才能按可用空间正确折行。
             printer = options.ObjectPrinter.WithWidth(console.Profile.Width);
         }
@@ -268,7 +271,8 @@ sealed class SpectreLogProcessor : IAsyncDisposable
         if (!colors.TryGetValue(level, out var name)) return Color.White;
         var space = name.IndexOf(' ');
         var colorName = space < 0 ? name : name[..space];
-        return Enum.TryParse<Color>(colorName, ignoreCase: true, out var color) ? color : Color.White;
+        // Spectre 的 Color 是结构体而不是枚举，必须走它自己的名称解析入口。
+        return Color.FromName(colorName) ?? Color.White;
     }
 
     internal static string LevelText(LogLevel level) => level switch

@@ -90,8 +90,8 @@ public ref struct SpectreLogInterpolatedStringHandler
         if (template is null) return;
 
         var index = arguments!.Count;
-        var name = SanitizeName(argumentName, index);
-        names!.Add(name);
+        var name = EnsureUniqueName(SanitizeName(argumentName, index), names!);
+        names.Add(name);
         arguments.Add(value);
 
         template.Append('{').Append(name);
@@ -129,6 +129,18 @@ public ref struct SpectreLogInterpolatedStringHandler
         foreach (var character in expression)
             builder.Append(char.IsLetterOrDigit(character) || character is '_' or '.' ? character : '_');
         return builder.ToString();
+    }
+
+    /// <summary>同名占位符追加 <c>_2</c>、<c>_3</c> 后缀，避免 JSON 出现重复属性键。</summary>
+    static string EnsureUniqueName(string name, List<string> existing)
+    {
+        if (!existing.Contains(name)) return name;
+
+        for (var suffix = 2; ; suffix++)
+        {
+            var candidate = string.Concat(name, "_", suffix.ToString(CultureInfo.InvariantCulture));
+            if (!existing.Contains(candidate)) return candidate;
+        }
     }
 }
 

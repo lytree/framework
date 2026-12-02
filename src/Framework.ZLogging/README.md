@@ -236,6 +236,17 @@ logger.ZLog(LogLevel.Warning, $"重试第 {attempt} 次");
 > 方法名必须带 `ZLog` 前缀：`LogInformation` 等实例方法优先于扩展方法，直接写
 > `logger.LogInformation($"...")` 会走 Microsoft 原生实现，插值结果被当成普通消息文本。
 
+## 与 Live / Progress 共存
+
+默认使用自建的非交互 console。若应用自己用 `AnsiConsole` 做动态显示，把同一个实例传给日志：
+
+```csharp
+options.Console = AnsiConsole.Console;
+```
+
+Spectre 的渲染钩子会把日志行滚动到 Live / Progress 区域上方，避免互相覆盖；
+共享实例由应用负责释放，本包不会对它调用 `Dispose`，`ConsoleRenderWidth` 也不会修改它的 `Profile`。
+
 ## 自定义指令（消息模板专用格式）
 
 在消息模板里用 `{参数:指令}` 指定渲染方式：
@@ -247,11 +258,15 @@ logger.LogInformation("原始报文 {Raw:json}", payload);     // 缩进 JSON
 logger.LogInformation("结构体 {Data:obj}", data);          // 对象转储
 logger.LogInformation("内存 {Bytes:hex}", bytes);         // 十六进制
 logger.LogInformation("异常 {Ex:exception}", ex);         // Spectre 异常视图
+logger.LogInformation("截图 {Path:image}", path);         // 图片元数据摘要
 ```
 
 内置指令：`obj` `table` `dump` `dumptext` `array` `dictionary` `tuple` `datatable` `dataset`
 `enum` `guid` `time` `type` `task` `lazy` `vertical` `horizontal` `json` `text` `markup`
-`panel` `tree` `hex` `base64` `exception`
+`panel` `tree` `hex` `base64` `image` `exception`
+
+`:image` 不依赖图像解码库，只输出路径、体积、修改时间、格式与前 64KB 的 SHA-256 指纹；
+需要终端缩略图时可用 `RegisterFormat("image", ...)` 覆盖为 ImageSharp 渲染。
 
 自定义自己的指令：
 
@@ -333,6 +348,7 @@ options.AutoDumpComplexArguments = false;
 | | `QueueFullMode` | `DropWrite`（`DropOldest` / `Wait` 亦可显式设置，语义见上表） |
 | | `BatchSize` | `100` |
 | 控制台 | `ConsoleOutput` | `true`（`AddSpectreFile` 会预置为 `false`） |
+| | `Console` | `null`（自建非交互实例；可传入 `AnsiConsole.Console` 与 Live / Progress 共享） |
 | | `ConsoleMinimumLevel` | `Trace`（仅过滤控制台链路） |
 | | `ConsoleRenderWidth` | `0`（跟随终端） |
 | 文件 | `FileFormat` | `Text`（可改为 `Json` 输出 JSON Lines） |
